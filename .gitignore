@@ -1,9 +1,10 @@
-node_modules/
-dist/
-build/
+/target/
+/build/
+/dist/
 *.log
 .env
 .env.*
-*.tsbuildinfo
 # Datos locales del agente en desarrollo (config, certificados, registro)
 .data/
+# Dependencias de la versión anterior en Node (rama main hasta la 0.3.0)
+/node_modules/

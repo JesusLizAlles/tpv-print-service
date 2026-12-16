@@ -1,11 +1,13 @@
 # Prueba completa en Windows (runner de GitHub Actions, como administrador):
-#   1. Instala el .exe en silencio y comprueba que el servicio arranca.
-#   2. Llama a /health por HTTPS validando el certificado con el almacén de Windows.
+#   1. Instala el .exe en silencio y comprueba que el servicio arranca, registrado por el propio
+#      ejecutable (sin WinSW) y con las acciones de recuperación de Windows.
+#   2. Llama a /health por HTTPS validando el certificado con el almacén de Windows, y con Edge.
 #   3. Crea una impresora "Generic / Text Only" en pausa, la comparte como "tickets" e imprime por
 #      nombre de Windows y por \\EQUIPO\tickets (lo que hay hoy en la base de datos). Comprueba en el
 #      fichero .SPL de la cola que los bytes ESC/POS llegan en bruto.
-#      El servicio corre como LocalSystem: así se prueba la cola de Windows con koffi.
-#   4. Desinstala y comprueba que no queda el servicio.
+#      El servicio corre como LocalSystem: así se prueba la cola de Windows con winspool.drv.
+#   4. Mide la memoria del servicio en reposo y tras imprimir.
+#   5. Desinstala y comprueba que no queda el servicio.
 param([Parameter(Mandatory = $true)][string]$Installer)
 $ErrorActionPreference = 'Stop'
 
@@ -29,11 +31,25 @@ if ($p.ExitCode -ne 0) { Get-Content install.log | Select-Object -Last 40; throw
 $svc = Get-Service TPVPrintService
 # El instalador termina con el servicio en StartPending; se da hasta 30 s para que pase a Running.
 try { $svc.WaitForStatus('Running', [TimeSpan]::FromSeconds(30)) } catch { throw "El servicio sigue en $((Get-Service TPVPrintService).Status)" }
-Write-Host "Servicio: $($svc.Status) ($((Get-CimInstance Win32_Service -Filter "Name='TPVPrintService'").StartName))"
+$cim = Get-CimInstance Win32_Service -Filter "Name='TPVPrintService'"
+Write-Host "Servicio: $($svc.Status) ($($cim.StartName)) $($cim.PathName)"
+if ($cim.PathName -notmatch 'TPVPrintService\.exe"? --service$') { throw "El servicio no apunta al agente: $($cim.PathName)" }
+if ($cim.StartMode -ne 'Auto') { throw "El servicio no arranca solo con el equipo ($($cim.StartMode))" }
+$failure = sc.exe qfailure TPVPrintService | Out-String
+if (($failure | Select-String -Pattern 'RESTART' -AllMatches).Matches.Count -lt 3) { Write-Host $failure; throw 'Faltan las acciones de recuperación (reiniciar si se cae)' }
+
+function Show-Memory([string]$When) {
+  $proc = Get-CimInstance Win32_Process -Filter "Name='TPVPrintService.exe'" | Select-Object -First 1
+  if (-not $proc) { throw 'No se encuentra el proceso TPVPrintService.exe' }
+  $p = Get-Process -Id $proc.ProcessId
+  Write-Host ("Memoria del servicio ({0}): {1:N1} MB en uso (working set), {2:N1} MB privados, pico {3:N1} MB" -f $When, ($p.WorkingSet64 / 1MB), ($p.PrivateMemorySize64 / 1MB), ($p.PeakWorkingSet64 / 1MB))
+}
 
 Write-Host '== HTTPS con certificado de confianza'
 $health = Wait-Health 3000
 Write-Host ($health | ConvertTo-Json -Compress)
+Start-Sleep -Seconds 3
+Show-Memory 'en reposo'
 
 Write-Host '== HTTPS en Chromium (Edge): su lector de certificados es más estricto que el de Windows'
 $edge = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
@@ -46,7 +62,7 @@ if ($netError -or $dom -notmatch '"ok":true') { Get-Content $errFile | Select-Ob
 Write-Host 'Edge abre https://127.0.0.1:3000 sin errores de certificado'
 
 Write-Host '== Icono de la bandeja'
-$tray = "${env:ProgramFiles}\TPV Print Service\tray\TPVPrintTray.exe"
+$tray = "${env:ProgramFiles}\TPV Print Service\TPVPrintTray.exe"
 if (-not (Test-Path $tray)) { throw 'No se ha instalado TPVPrintTray.exe' }
 $p = Start-Process -FilePath $tray -ArgumentList '--check' -Wait -PassThru
 if ($p.ExitCode -ne 0) { throw "TPVPrintTray --check devolvió $($p.ExitCode): el icono no puede leer el estado del agente (TLS, certificado o JSON)" }
@@ -108,12 +124,49 @@ $r = Send-Job @{ type = 'file'; params = "\\$env:COMPUTERNAME\tickets" } 'POR-RE
 Write-Host ($r | ConvertTo-Json -Compress)
 Assert-Spooled 'POR-RECURSO-COMPARTIDO' 'por \\EQUIPO\recurso'
 
+Write-Host '== Imagen en el ticket (PNG y JPEG grandes descargados por http)'
+$imgDir = Join-Path $env:RUNNER_TEMP 'imgs'
+New-Item -ItemType Directory -Force -Path $imgDir | Out-Null
+Add-Type -AssemblyName System.Drawing
+$bmp = New-Object System.Drawing.Bitmap 1600, 1200
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+$brush = New-Object System.Drawing.Drawing2D.LinearGradientBrush (New-Object System.Drawing.Rectangle 0, 0, 1600, 1200), ([System.Drawing.Color]::Navy), ([System.Drawing.Color]::Orange), 45
+$g.FillRectangle($brush, 0, 0, 1600, 1200)
+$bmp.Save((Join-Path $imgDir 'foto.jpg'), [System.Drawing.Imaging.ImageFormat]::Jpeg)
+$bmp.Save((Join-Path $imgDir 'logo.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+$g.Dispose(); $bmp.Dispose()
+$listener = New-Object System.Net.HttpListener
+$listener.Prefixes.Add('http://127.0.0.1:8765/')
+$listener.Start()
+$server = Start-ThreadJob -ArgumentList $listener, $imgDir -ScriptBlock {
+  param($listener, $dir)
+  while ($listener.IsListening) {
+    try { $ctx = $listener.GetContext() } catch { break }
+    $bytes = [IO.File]::ReadAllBytes((Join-Path $dir ($ctx.Request.Url.AbsolutePath.TrimStart('/'))))
+    $ctx.Response.OutputStream.Write($bytes, 0, $bytes.Length)
+    $ctx.Response.Close()
+  }
+}
+foreach ($img in 'logo.png', 'foto.jpg') {
+  $body = @{ connection = @{ type = 'windows'; params = 'TPV E2E' }; lines = @(@{ type = 'url_image'; content = "http://127.0.0.1:8765/$img" }, @{ type = 'text'; content = "IMAGEN-$img`n" }) } | ConvertTo-Json -Depth 5
+  $r = Invoke-RestMethod -Method Post -Uri 'https://127.0.0.1:3000/' -ContentType 'application/json' -Body $body -TimeoutSec 60
+  Write-Host "$img impreso en $($r.ms) ms"
+  Assert-Spooled "IMAGEN-$img" "con imagen $img"
+}
+$listener.Stop(); Remove-Job $server -Force
+Show-Memory 'tras imprimir texto e imágenes'
+
 Write-Host '== Historial, vista previa y modo simulación'
 $adminHeaders = @{ Origin = 'https://127.0.0.1:3000' }
 $jobs = (Invoke-RestMethod https://127.0.0.1:3000/api/admin/jobs).jobs
 if (@($jobs | Where-Object { $_.ok -and -not $_.simulated }).Count -lt 2) { throw 'El historial no recoge las impresiones' }
-$detail = Invoke-RestMethod ("https://127.0.0.1:3000/api/admin/jobs/" + $jobs[0].id)
+$porJob = $jobs | Where-Object { $_.title -like 'POR-*' } | Select-Object -First 1
+$detail = Invoke-RestMethod ("https://127.0.0.1:3000/api/admin/jobs/" + $porJob.id)
 if (-not (@($detail.ops) | Where-Object { $_.op -eq 'text' -and $_.text -like 'POR-*' })) { throw 'La vista previa no reconstruye el texto del ticket' }
+$imgJob = $jobs | Where-Object { $_.title -eq 'Ticket en imagen' } | Select-Object -First 1
+$imgDetail = Invoke-RestMethod ("https://127.0.0.1:3000/api/admin/jobs/" + $imgJob.id)
+$imgOp = @($imgDetail.ops) | Where-Object { $_.op -eq 'image' } | Select-Object -First 1
+if (-not $imgOp -or $imgOp.width -ne 576) { throw 'La vista previa no reconstruye la imagen del ticket a 576 puntos' }
 Invoke-RestMethod -Method Post https://127.0.0.1:3000/api/admin/simulate -Headers $adminHeaders -ContentType 'application/json' -Body '{"minutes":30}' | Out-Null
 $before = @(Get-ChildItem $spool -Filter '*.SPL' -ErrorAction SilentlyContinue).Count
 $r = Send-Job @{ type = 'windows'; params = 'TPV E2E' } 'SIMULADO'

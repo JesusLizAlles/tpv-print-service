@@ -1,6 +1,6 @@
 # TPV Print Service
 
-Agente de impresión para el TPV de SET Hotels. Se instala en cada PC con TPV como **servicio de
+Agente de impresión para el TPV de Set Hotels. Se instala en cada PC con TPV como **servicio de
 Windows** y sustituye al antiguo `servicio_impresion.py`:
 
 - **API local compatible**: escucha en `https://127.0.0.1:3000` y acepta el mismo JSON que el
@@ -38,6 +38,9 @@ Los instaladores están en [Releases](https://github.com/JesusLizAlles/tpv-print
 
 Instalación desatendida: `setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART [/PORT=3000]`.
 
+Requiere Windows 10 u 11 de 64 bits. No necesita nada más instalado (ni .NET, ni Node, ni el
+«Visual C++ Redistributable»).
+
 ## Impresoras
 
 El agente acepta los tipos de conexión que ya hay en la base de datos del TPV, y dos nuevos:
@@ -64,7 +67,6 @@ JPEG por http/https; se reduce al ancho del papel), `qr` / `qr_code`, `feed`, `o
 | `config.json` | Puerto, página de códigos, servidor vinculado (sin el token), actualizaciones | Usuarios: lectura |
 | `printed.json` | Ids de los últimos 1.000 trabajos impresos de la cola | Usuarios: lectura |
 | `logs\agent.log` | Registro del agente en UTF-8 (rota a los 5 MB, guarda 3) | Usuarios: lectura |
-| `logs\TPVPrintService.*.log` | Registro de WinSW (arranques, paradas, errores graves) | Usuarios: lectura |
 | `updates\` | Instaladores descargados | Usuarios: lectura |
 | `private\credentials.json` | Token del agente | Solo SYSTEM y Administradores |
 | `private\tls\` | Certificado HTTPS de `127.0.0.1` y su clave | Solo SYSTEM y Administradores |
@@ -72,45 +74,67 @@ JPEG por http/https; se reduce al ancho del papel), `qr` / `qr_code`, `feed`, `o
 La CA del certificado se genera en cada equipo y **su clave privada se descarta** tras firmar el
 certificado del servidor: queda como raíz de confianza, pero nadie puede usarla para firmar otros.
 
+El servicio (`TPVPrintService`) corre como LocalSystem, arranca con el equipo y, si se cae, Windows
+lo vuelve a arrancar a los 2, 10 y 30 segundos.
+
 ## Desarrollo
 
-Requiere Node 24.
+Está escrito en Rust. La versión del compilador la fija `rust-toolchain.toml`: con
+[rustup](https://rustup.rs) instalado, `cargo` descarga la que toca.
 
 ```bash
-npm ci
-npm test            # tests (vitest)
-npm run typecheck
-npm run dev         # compila y arranca el agente en primer plano
+cargo test                 # tests
+cargo clippy --all-targets # avisos
+cargo run --bin tpvprint-service -- run   # el agente en primer plano
 ```
 
 En Linux/macOS los datos van a `~/.local/share/tpv-print-service` (o a `TPVPRINT_DATA`). Para
-probar sin impresora, usa una conexión `file` a un fichero cualquiera.
+probar sin impresora, usa una conexión `file` a un fichero cualquiera. La cola de Windows y el icono
+de la bandeja solo funcionan en Windows; desde Linux se puede comprobar que compilan con
+[cargo-xwin](https://github.com/rust-cross/cargo-xwin):
+
+```bash
+rustup target add x86_64-pc-windows-msvc
+cargo xwin build --release --target x86_64-pc-windows-msvc
+```
+
+`tests/golden.rs` compara byte a byte lo que se envía a la impresora con lo que generaba la versión
+anterior en Node (los ficheros de `tests/fixtures/`), para que la migración no cambie ningún ticket.
 
 | Carpeta | |
 |---|---|
-| `src/escpos/` | Comandos ESC/POS e imágenes a 1 bit |
-| `src/job.ts` | Formato de los trabajos y render |
-| `src/transports/` | TCP, fichero y cola de Windows |
-| `src/windows/` | `winspool.drv` con koffi y lista de impresoras |
+| `src/escpos/` | Comandos ESC/POS, páginas de códigos, imágenes a 1 bit e intérprete para la vista previa |
+| `src/job.rs` | Formato de los trabajos y render |
+| `src/transports.rs` | TCP, fichero y cola de Windows |
+| `src/winprint.rs` | `winspool.drv` y lista de impresoras de Windows |
 | `src/agent/` | Cliente de la cola del servidor |
-| `src/server.ts` | API local y panel (`src/admin/index.html`) |
-| `src/updater.ts` | Actualizaciones desde GitHub Releases |
-| `tray/` | Icono de la bandeja (C# 5, se compila con el .NET Framework de Windows) |
-| `installer/` | Inno Setup, configuración del servicio (WinSW) y arranque del icono |
-| `scripts/` | Compilación, descarga verificada de Node y WinSW, prueba completa en Windows |
+| `src/server.rs` | API local y panel (`src/admin/index.html`) |
+| `src/updater.rs` | Actualizaciones desde GitHub Releases |
+| `src/service.rs` | Registro y arranque como servicio de Windows |
+| `src/bin/service.rs` | `TPVPrintService.exe`: el agente y los comandos del instalador |
+| `src/bin/tray/` | `TPVPrintTray.exe`: el icono de la bandeja |
+| `installer/` | Inno Setup y arranque del icono en las sesiones abiertas |
+| `scripts/` | Generación del instalador y prueba completa en Windows |
 
-El instalador se compila en Windows (`npm run dist:win`, con Inno Setup 6). Lo hace el CI.
+`TPVPrintService.exe` también tiene comandos para el instalador y para pruebas a mano (como
+administrador): `setup [--port N]`, `teardown`, `service install|uninstall|start|stop|restart`,
+`open-admin` y `version`.
+
+El instalador se compila en Windows (`cargo build --release` y `scripts\make-installer.ps1`, con Inno
+Setup 6). Lo hace el CI.
 
 ## Versiones
 
-1. Sube `version` en `package.json`, commit y etiqueta `vX.Y.Z`; push con la etiqueta.
+1. Sube `version` en `Cargo.toml` (y ejecuta `cargo build` para que se actualice `Cargo.lock`),
+   commit y etiqueta `vX.Y.Z`; push con la etiqueta.
 2. El CI pasa los tests, compila el instalador, lo prueba en Windows (instala el servicio, comprueba
-   HTTPS e imprime por la cola de Windows) y deja una **Release en borrador** con el instalador y
-   `SHA256SUMS.txt`.
+   HTTPS, imprime por la cola de Windows y mide la memoria) y deja una **Release en borrador** con el
+   instalador y `SHA256SUMS.txt`.
 3. Al publicarla, los agentes la detectan en menos de 6 horas y la instalan en su franja horaria
    (de 4:00 a 6:00 por defecto) cuando no tienen trabajos en curso. Antes de instalar comprueban la
    suma SHA-256.
 
 ## Licencia
 
-[MIT](LICENSE)
+[MIT](LICENSE). El instalador incluye `THIRD-PARTY-LICENSES.txt` con las licencias de las
+bibliotecas que lleva dentro.
