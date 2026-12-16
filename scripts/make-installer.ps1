@@ -8,7 +8,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $manifest = Join-Path $root 'Cargo.toml'
 
-$version = (cargo metadata --no-deps --format-version 1 --manifest-path $manifest | ConvertFrom-Json).packages[0].version
+$version = (cargo metadata --color never --no-deps --format-version 1 --manifest-path $manifest | ConvertFrom-Json).packages[0].version
 if ($LASTEXITCODE -ne 0) { throw 'cargo metadata ha fallado' }
 $release = Join-Path $root 'target\release'
 $stage = Join-Path $root 'build\stage'
@@ -23,11 +23,13 @@ Copy-Item (Join-Path $root 'LICENSE') (Join-Path $stage 'LICENSE.txt')
 
 # Licencias de las bibliotecas que van dentro de los .exe (dependencias normales para Windows; las
 # de compilación y las macros no se distribuyen).
-$meta = cargo metadata --format-version 1 --locked --manifest-path $manifest | ConvertFrom-Json
+$meta = cargo metadata --color never --format-version 1 --locked --manifest-path $manifest | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0) { throw 'cargo metadata ha fallado' }
-$tree = cargo tree --locked --manifest-path $manifest --target x86_64-pc-windows-msvc -e normal --prefix none --format '{p}'
+# Sin colores: el CI pone CARGO_TERM_COLOR=always y los códigos ANSI se colarían en los nombres.
+$tree = cargo tree --locked --color never --manifest-path $manifest --target x86_64-pc-windows-msvc -e normal --prefix none --format '{p}'
 if ($LASTEXITCODE -ne 0) { throw 'cargo tree ha fallado' }
-$used = $tree | Where-Object { $_ -and $_ -notmatch 'proc-macro' } | ForEach-Object { ($_ -replace ' \(\*\)$', '') -replace ' \(.*\)$', '' } | Sort-Object -Unique
+$used = $tree | ForEach-Object { $_ -replace "`e\[[0-9;]*m", '' } | Where-Object { $_ -and $_ -notmatch 'proc-macro' } |
+  ForEach-Object { ($_ -replace ' \(\*\)$', '') -replace ' \(.*\)$', '' } | Sort-Object -Unique
 
 $sb = [System.Text.StringBuilder]::new()
 [void]$sb.AppendLine("TPV Print Service $version incluye estas bibliotecas de código abierto, con sus licencias.")
