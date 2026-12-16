@@ -1,0 +1,78 @@
+[package]
+name = "tpv-print-service"
+version = "0.4.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Agente de impresión para el TPV de Set Hotels: servicio de Windows que imprime tickets y comandas en impresoras ESC/POS"
+authors = ["Jesús Liz Alles"]
+license = "MIT"
+repository = "https://github.com/JesusLizAlles/tpv-print-service"
+publish = false
+
+[lib]
+name = "tpvprint"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tpvprint-service"
+path = "src/bin/service.rs"
+
+[[bin]]
+name = "tpvprint-tray"
+path = "src/bin/tray/main.rs"
+
+[dependencies]
+base64 = "0.23.1"
+bytes = "1.12.2"
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
+gethostname = "1.1.0"
+getrandom = "0.4.4"
+http = "1"
+http-body-util = "0.1.5"
+hyper = { version = "1.13.1", features = ["server", "http1"] }
+hyper-util = { version = "0.1.22", features = ["tokio"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+qrcode = { version = "0.15.0", default-features = false }
+rcgen = { version = "0.14.12", default-features = false, features = ["ring", "pem"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "blocking"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+sha2 = "0.11.3"
+time = "0.3.55"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util", "signal", "process", "fs"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+tokio-util = "0.7.20"
+unicode-normalization = "0.1.26"
+uuid = { version = "1.29.3", features = ["v4"] }
+x509-parser = "0.18.1"
+
+[target."cfg(windows)".dependencies]
+windows-service = "0.8.1"
+windows-sys = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Printing",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+
+# Las imágenes se procesan en los tests con datos reales: sin optimizar serían muy lentas.
+[profile.dev.package."*"]
+opt-level = 2
+
+[dev-dependencies]
+sha2 = "0.11.3"
+uuid = { version = "1.29.3", features = ["v4"] }
+
+[build-dependencies]
+embed-resource = "3.0.12"
